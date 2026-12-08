@@ -1,5 +1,7 @@
-/database.sqlite
+/.ddev
+/.vscode
 /*.code-workspace
+/database.sqlite
 /src/cache/*
 /src/config/config.php
 
