@@ -264,7 +264,7 @@ switch ($_SERVER['REQUEST_METHOD']) {
               WHERE `id`   = :wishlist_id',
             [
                 'wishlist_name' => Sanitiser::getTitle($_PUT['wishlist_title']),
-                'wishlist_id'   => Sanitiser::getNumber($_PUT['wishlist_id']),
+                'wishlist_id'   => Sanitiser::getNumber($wishlistId),
             ]
         );
 
