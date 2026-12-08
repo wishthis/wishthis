@@ -11,6 +11,8 @@ use ReturnTypeWillChange;
 
 /**
  * Class to manage the comments of a translation.
+ *
+ * @phpstan-consistent-constructor
  */
 class Comments implements JsonSerializable, Countable, IteratorAggregate
 {
@@ -64,7 +66,7 @@ class Comments implements JsonSerializable, Countable, IteratorAggregate
     }
 
     #[ReturnTypeWillChange]
-    public function getIterator()
+    public function getIterator(): \Traversable
     {
         return new ArrayIterator($this->comments);
     }

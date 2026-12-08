@@ -11,6 +11,8 @@ use ReturnTypeWillChange;
 
 /**
  * Class to manage the flags of a translation.
+ *
+ * @phpstan-consistent-constructor
  */
 class Flags implements JsonSerializable, Countable, IteratorAggregate
 {
@@ -71,7 +73,7 @@ class Flags implements JsonSerializable, Countable, IteratorAggregate
     }
 
     #[ReturnTypeWillChange]
-    public function getIterator()
+    public function getIterator(): \Traversable
     {
         return new ArrayIterator($this->flags);
     }

@@ -11,6 +11,7 @@ declare(strict_types=1);
 namespace Slim\Tests\Psr7;
 
 use InvalidArgumentException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Slim\Psr7\Uri;
 use stdClass;
@@ -133,10 +134,7 @@ class UriTest extends TestCase
 
     public function testWithHostValidObject()
     {
-        $mock = $this->getMockBuilder(stdClass::class)->addMethods(['__toString'])->getMock();
-        $mock->expects($this->once())
-            ->method('__toString')
-            ->will($this->returnValue('host.test'));
+        $mock = new StringableTestObject('host.test');
 
         $uri = $this->uriFactory()->withHost($mock);
         $this->assertEquals('host.test', $uri->getHost());
@@ -155,6 +153,66 @@ class UriTest extends TestCase
         $uri = new Uri('http', '2001:db8::1');
 
         $this->assertEquals('[2001:db8::1]', $uri->getHost());
+    }
+
+    public function testWithHostAcceptsBracketedIpv6()
+    {
+        $uri = $this->uriFactory()->withHost('[2001:DB8::1]');
+
+        $this->assertEquals('[2001:db8::1]', $uri->getHost());
+    }
+
+    public function testWithHostAcceptsEmptyHost()
+    {
+        $uri = $this->uriFactory()->withHost('');
+
+        $this->assertEquals('', $uri->getHost());
+    }
+
+    /**
+     * @dataProvider provideInvalidHosts
+     */
+    #[DataProvider('provideInvalidHosts')]
+    public function testWithHostRejectsInvalidHost(string $host)
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid host');
+
+        $this->uriFactory()->withHost($host);
+    }
+
+    /**
+     * @dataProvider provideInvalidHosts
+     */
+    #[DataProvider('provideInvalidHosts')]
+    public function testConstructorRejectsInvalidHost(string $host)
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid host');
+
+        new Uri('http', $host);
+    }
+
+    public static function provideInvalidHosts(): array
+    {
+        return [
+            'userinfo' => ['good.com@evil.com'],
+            'path' => ['evil.com/'],
+            'path and userinfo' => ['evil.com/@good.com'],
+            'query' => ['evil.com?x='],
+            'fragment' => ['evil.com#x'],
+            'backslash' => ['evil.com\\@good.com'],
+            'embedded port' => ['evil.com:8080'],
+            'unbracketed invalid ipv6' => ['gggg::1'],
+            'unclosed bracket' => ['[::1'],
+            'unopened bracket' => ['::1]'],
+            'bracket inside host' => ['evil[.com'],
+            'null byte' => ["evil.com\x00"],
+            'carriage return and line feed' => ["evil.com\r\nX-Injected: 1"],
+            'tab' => ["evil.com\t"],
+            'space' => ['evil com'],
+            'delete' => ["evil.com\x7f"],
+        ];
     }
 
     public function testGetPortWithSchemeAndNonDefaultPort()
@@ -298,10 +356,7 @@ class UriTest extends TestCase
 
     public function testWithQueryValidObject()
     {
-        $mock = $this->getMockBuilder(stdClass::class)->addMethods(['__toString'])->getMock();
-        $mock->expects($this->once())
-            ->method('__toString')
-            ->will($this->returnValue('xyz=123'));
+        $mock = new StringableTestObject('xyz=123');
 
         $uri = $this->uriFactory()->withQuery($mock);
         $this->assertEquals('xyz=123', $uri->getQuery());
@@ -350,10 +405,7 @@ class UriTest extends TestCase
 
     public function testWithFragmentValidObject()
     {
-        $mock = $this->getMockBuilder(stdClass::class)->addMethods(['__toString'])->getMock();
-        $mock->expects($this->once())
-            ->method('__toString')
-            ->will($this->returnValue('other-fragment'));
+        $mock = new StringableTestObject('other-fragment');
 
         $uri = $this->uriFactory()->withFragment($mock);
         $this->assertEquals('other-fragment', $uri->getFragment());

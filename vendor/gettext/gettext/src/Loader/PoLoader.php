@@ -24,8 +24,14 @@ final class PoLoader extends Loader
             $nextLine = next($lines);
 
             // Treat empty comments as empty lines https://github.com/php-gettext/Gettext/pull/296
-            if ($line === "#") {
-                $line = "";
+            // but only after an entry: before it, `#` is part of its comments (the header
+            // description is followed by one)
+            if ($line === '#') {
+                if (self::isEmpty($translation)) {
+                    $line = $nextLine;
+                    continue;
+                }
+                $line = '';
             }
 
             //Multiline
@@ -174,7 +180,7 @@ final class PoLoader extends Loader
             // Useful for distinguishing between header definitions and possible continuations of a header entry.
             if (preg_match('/^[\w-]+:/', $line)) {
                 $pieces = array_map('trim', explode(':', $line, 2));
-                list($name, $value) = $pieces;
+                [$name, $value] = $pieces;
 
                 $headers[$name] = $value;
                 continue;
@@ -218,14 +224,10 @@ final class PoLoader extends Loader
 
     private static function isEmpty(Translation $translation): bool
     {
-        if (!empty($translation->getOriginal())) {
+        if ($translation->getOriginal() !== '') {
             return false;
         }
 
-        if (!empty($translation->getTranslation())) {
-            return false;
-        }
-
-        return true;
+        return !$translation->isTranslated();
     }
 }

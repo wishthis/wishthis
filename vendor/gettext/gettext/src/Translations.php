@@ -12,6 +12,8 @@ use ReturnTypeWillChange;
 
 /**
  * Class to manage a collection of translations under the same domain.
+ *
+ * @phpstan-consistent-constructor
  */
 class Translations implements Countable, IteratorAggregate
 {
@@ -83,7 +85,7 @@ class Translations implements Countable, IteratorAggregate
     }
 
     #[ReturnTypeWillChange]
-    public function getIterator()
+    public function getIterator(): \Traversable
     {
         return new ArrayIterator($this->translations);
     }

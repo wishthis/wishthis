@@ -14,16 +14,18 @@ use InvalidArgumentException;
 use Psr\Http\Message\UriInterface;
 
 use function filter_var;
-use function is_integer;
 use function is_null;
 use function is_object;
 use function is_string;
 use function ltrim;
 use function method_exists;
+use function preg_match;
 use function preg_replace_callback;
 use function rawurlencode;
+use function str_ends_with;
 use function str_replace;
 use function str_starts_with;
+use function strpbrk;
 use function strtolower;
 
 use const FILTER_FLAG_IPV6;
@@ -199,7 +201,7 @@ class Uri implements UriInterface
         }
 
         $match =  preg_replace_callback(
-            '/(?:[^%a-zA-Z0-9_\-\.~\pL!\$&\'\(\)\*\+,;=]+|%(?![A-Fa-f0-9]{2}))/u',
+            '/(?:[^%a-zA-Z0-9_\-\.~\pL!\$&\'\(\)\*\+,;=]+|%(?![A-Fa-f0-9]{2}))/',
             function ($match) {
                 return rawurlencode($match[0]);
             },
@@ -253,6 +255,19 @@ class Uri implements UriInterface
 
         if (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
             $host = '[' . $host . ']';
+        }
+
+        if (preg_match('/[\x00-\x20\x7F\/?#@\\\\]/', $host) === 1) {
+            throw new InvalidArgumentException(
+                'Invalid host: contains whitespace, a control character, or one of / ? # @ \\'
+            );
+        }
+
+        $isIpLiteral = str_starts_with($host, '[') && str_ends_with($host, ']');
+        if (!$isIpLiteral && strpbrk($host, '[]:') !== false) {
+            throw new InvalidArgumentException(
+                'Invalid host: contains a port, or brackets that do not enclose the whole host'
+            );
         }
 
         return strtolower($host);
@@ -490,7 +505,8 @@ class Uri implements UriInterface
                 if ($authority === '') {
                     // If the path is starting with more than one "/" and no authority is present,
                     // the starting slashes MUST be reduced to one.
-                    $path = '/' . ltrim($path, '/');
+                    $path = ltrim($path, '/');
+                    $path = '/' . $path;
                 }
             }
         }

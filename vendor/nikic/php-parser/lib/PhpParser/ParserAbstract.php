@@ -7,6 +7,7 @@ namespace PhpParser;
  * turn is based on work by Masato Bito.
  */
 
+use PhpParser\Node\Arg;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\Array_;
 use PhpParser\Node\Expr\Cast\Double;
@@ -14,6 +15,7 @@ use PhpParser\Node\Identifier;
 use PhpParser\Node\InterpolatedStringPart;
 use PhpParser\Node\Name;
 use PhpParser\Node\Param;
+use PhpParser\Node\PropertyHook;
 use PhpParser\Node\Scalar\InterpolatedString;
 use PhpParser\Node\Scalar\Int_;
 use PhpParser\Node\Scalar\String_;
@@ -21,6 +23,7 @@ use PhpParser\Node\Stmt;
 use PhpParser\Node\Stmt\Class_;
 use PhpParser\Node\Stmt\ClassConst;
 use PhpParser\Node\Stmt\ClassMethod;
+use PhpParser\Node\Stmt\Const_;
 use PhpParser\Node\Stmt\Else_;
 use PhpParser\Node\Stmt\ElseIf_;
 use PhpParser\Node\Stmt\Enum_;
@@ -30,6 +33,7 @@ use PhpParser\Node\Stmt\Nop;
 use PhpParser\Node\Stmt\Property;
 use PhpParser\Node\Stmt\TryCatch;
 use PhpParser\Node\UseItem;
+use PhpParser\Node\VarLikeIdentifier;
 use PhpParser\NodeVisitor\CommentAnnotatingVisitor;
 
 abstract class ParserAbstract implements Parser {
@@ -128,6 +132,11 @@ abstract class ParserAbstract implements Parser {
     /** @var \SplObjectStorage<Array_, null>|null Array nodes created during parsing, for postprocessing of empty elements. */
     protected ?\SplObjectStorage $createdArrays;
 
+    /** @var \SplObjectStorage<Expr\ArrowFunction, null>|null
+     *       Arrow functions that are wrapped in parentheses, to enforce the pipe operator parentheses requirements.
+     */
+    protected ?\SplObjectStorage $parenthesizedArrowFunctions;
+
     /** @var Token[] Tokens for the current parse */
     protected array $tokens;
     /** @var int Current position in token array */
@@ -178,7 +187,9 @@ abstract class ParserAbstract implements Parser {
     public function parse(string $code, ?ErrorHandler $errorHandler = null): ?array {
         $this->errorHandler = $errorHandler ?: new ErrorHandler\Throwing();
         $this->createdArrays = new \SplObjectStorage();
+        $this->parenthesizedArrowFunctions = new \SplObjectStorage();
 
+        $this->tokens = [];
         $this->tokens = $this->lexer->tokenize($code, $this->errorHandler);
         $result = $this->doParse();
 
@@ -201,6 +212,7 @@ abstract class ParserAbstract implements Parser {
         $this->semStack = [];
         $this->semValue = null;
         $this->createdArrays = null;
+        $this->parenthesizedArrowFunctions = null;
 
         if ($result !== null) {
             $traverser = new NodeTraverser(new CommentAnnotatingVisitor($this->tokens));
@@ -237,37 +249,59 @@ abstract class ParserAbstract implements Parser {
 
         $this->errorState = 0;
 
+        // Parser tables are read on every iteration: local variables are cheaper to access than properties.
+        $tokens = $this->tokens;
+        $dropTokens = $this->dropTokens;
+        $phpTokenToSymbol = $this->phpTokenToSymbol;
+        $actionBase = $this->actionBase;
+        $actionTableSize = $this->actionTableSize;
+        $actionCheck = $this->actionCheck;
+        $actionTable = $this->action;
+        $defaultAction = $this->defaultAction;
+        $numNonLeafStates = $this->numNonLeafStates;
+        $YY2TBLSTATE = $this->YY2TBLSTATE;
+        $actionDefault = $this->actionDefault;
+        $ruleToLength = $this->ruleToLength;
+        $reduceCallbacks = $this->reduceCallbacks;
+        $ruleToNonTerminal = $this->ruleToNonTerminal;
+        $gotoBase = $this->gotoBase;
+        $gotoCheck = $this->gotoCheck;
+        $gotoTable = $this->goto;
+        $gotoDefault = $this->gotoDefault;
+        $unexpectedTokenRule = $this->unexpectedTokenRule;
+        $errorSymbol = $this->errorSymbol;
+
         for (;;) {
             //$this->traceNewState($state, $symbol);
 
-            if ($this->actionBase[$state] === 0) {
-                $rule = $this->actionDefault[$state];
+            if ($actionBase[$state] === 0) {
+                $rule = $actionDefault[$state];
             } else {
                 if ($symbol === self::SYMBOL_NONE) {
                     do {
-                        $token = $this->tokens[++$this->tokenPos];
+                        $token = $tokens[++$this->tokenPos];
                         $tokenId = $token->id;
-                    } while (isset($this->dropTokens[$tokenId]));
+                    } while (isset($dropTokens[$tokenId]));
 
                     // Map the lexer token id to the internally used symbols.
                     $tokenValue = $token->text;
-                    if (!isset($this->phpTokenToSymbol[$tokenId])) {
+                    if (!isset($phpTokenToSymbol[$tokenId])) {
                         throw new \RangeException(sprintf(
                             'The lexer returned an invalid token (id=%d, value=%s)',
                             $tokenId, $tokenValue
                         ));
                     }
-                    $symbol = $this->phpTokenToSymbol[$tokenId];
+                    $symbol = $phpTokenToSymbol[$tokenId];
 
                     //$this->traceRead($symbol);
                 }
 
-                $idx = $this->actionBase[$state] + $symbol;
-                if ((($idx >= 0 && $idx < $this->actionTableSize && $this->actionCheck[$idx] === $symbol)
-                     || ($state < $this->YY2TBLSTATE
-                         && ($idx = $this->actionBase[$state + $this->numNonLeafStates] + $symbol) >= 0
-                         && $idx < $this->actionTableSize && $this->actionCheck[$idx] === $symbol))
-                    && ($action = $this->action[$idx]) !== $this->defaultAction) {
+                $idx = $actionBase[$state] + $symbol;
+                // The check table is a list, so a lookup outside of it finds no entry, like the bounds checks
+                if ((($actionCheck[$idx] ?? -1) === $symbol
+                     || ($state < $YY2TBLSTATE
+                         && ($actionCheck[$idx = $actionBase[$state + $numNonLeafStates] + $symbol] ?? -1) === $symbol))
+                    && ($action = $actionTable[$idx]) !== $defaultAction) {
                     /*
                      * >= numNonLeafStates: shift and reduce
                      * > 0: shift
@@ -290,17 +324,17 @@ abstract class ParserAbstract implements Parser {
                             --$this->errorState;
                         }
 
-                        if ($action < $this->numNonLeafStates) {
+                        if ($action < $numNonLeafStates) {
                             continue;
                         }
 
                         /* $yyn >= numNonLeafStates means shift-and-reduce */
-                        $rule = $action - $this->numNonLeafStates;
+                        $rule = $action - $numNonLeafStates;
                     } else {
                         $rule = -$action;
                     }
                 } else {
-                    $rule = $this->actionDefault[$state];
+                    $rule = $actionDefault[$state];
                 }
             }
 
@@ -310,21 +344,21 @@ abstract class ParserAbstract implements Parser {
                     //$this->traceAccept();
                     return $this->semValue;
                 }
-                if ($rule !== $this->unexpectedTokenRule) {
+                if ($rule !== $unexpectedTokenRule) {
                     /* reduce */
                     //$this->traceReduce($rule);
 
-                    $ruleLength = $this->ruleToLength[$rule];
+                    $ruleLength = $ruleToLength[$rule];
                     try {
-                        $callback = $this->reduceCallbacks[$rule];
+                        $callback = $reduceCallbacks[$rule];
                         if ($callback !== null) {
                             $callback($this, $stackPos);
-                        } elseif ($ruleLength > 0) {
+                        } elseif ($ruleLength > 1) {
                             $this->semValue = $this->semStack[$stackPos - $ruleLength + 1];
                         }
                     } catch (Error $e) {
                         if (-1 === $e->getStartLine()) {
-                            $e->setStartLine($this->tokens[$this->tokenPos]->line);
+                            $e->setStartLine($tokens[$this->tokenPos]->line);
                         }
 
                         $this->emitError($e);
@@ -333,23 +367,33 @@ abstract class ParserAbstract implements Parser {
                     }
 
                     /* Goto - shift nonterminal */
-                    $lastTokenEnd = $this->tokenEndStack[$stackPos];
                     $stackPos -= $ruleLength;
-                    $nonTerminal = $this->ruleToNonTerminal[$rule];
-                    $idx = $this->gotoBase[$nonTerminal] + $stateStack[$stackPos];
-                    if ($idx >= 0 && $idx < $this->gotoTableSize && $this->gotoCheck[$idx] === $nonTerminal) {
-                        $state = $this->goto[$idx];
+                    $nonTerminal = $ruleToNonTerminal[$rule];
+                    $idx = $gotoBase[$nonTerminal] + $stateStack[$stackPos];
+                    if (($gotoCheck[$idx] ?? -1) === $nonTerminal) {
+                        $state = $gotoTable[$idx];
                     } else {
-                        $state = $this->gotoDefault[$nonTerminal];
+                        $state = $gotoDefault[$nonTerminal];
                     }
 
-                    ++$stackPos;
-                    $stateStack[$stackPos]     = $state;
-                    $this->semStack[$stackPos] = $this->semValue;
-                    $this->tokenEndStack[$stackPos] = $lastTokenEnd;
-                    if ($ruleLength === 0) {
-                        // Empty productions use the start attributes of the lookahead token.
-                        $this->tokenStartStack[$stackPos] = $this->tokenPos;
+                    if ($ruleLength === 1) {
+                        // The nonterminal replaces its only symbol, which has the same start and end,
+                        // and without an action also the same value.
+                        ++$stackPos;
+                        $stateStack[$stackPos] = $state;
+                        if ($callback !== null) {
+                            $this->semStack[$stackPos] = $this->semValue;
+                        }
+                    } else {
+                        $lastTokenEnd = $this->tokenEndStack[$stackPos + $ruleLength];
+                        ++$stackPos;
+                        $stateStack[$stackPos]     = $state;
+                        $this->semStack[$stackPos] = $this->semValue;
+                        $this->tokenEndStack[$stackPos] = $lastTokenEnd;
+                        if ($ruleLength === 0) {
+                            // Empty productions use the start attributes of the lookahead token.
+                            $this->tokenStartStack[$stackPos] = $this->tokenPos;
+                        }
                     }
                 } else {
                     /* error */
@@ -365,12 +409,12 @@ abstract class ParserAbstract implements Parser {
 
                             // Pop until error-expecting state uncovered
                             while (!(
-                                (($idx = $this->actionBase[$state] + $this->errorSymbol) >= 0
-                                    && $idx < $this->actionTableSize && $this->actionCheck[$idx] === $this->errorSymbol)
-                                || ($state < $this->YY2TBLSTATE
-                                    && ($idx = $this->actionBase[$state + $this->numNonLeafStates] + $this->errorSymbol) >= 0
-                                    && $idx < $this->actionTableSize && $this->actionCheck[$idx] === $this->errorSymbol)
-                            ) || ($action = $this->action[$idx]) === $this->defaultAction) { // Not totally sure about this
+                                (($idx = $actionBase[$state] + $errorSymbol) >= 0
+                                    && $idx < $actionTableSize && $actionCheck[$idx] === $errorSymbol)
+                                || ($state < $YY2TBLSTATE
+                                    && ($idx = $actionBase[$state + $numNonLeafStates] + $errorSymbol) >= 0
+                                    && $idx < $actionTableSize && $actionCheck[$idx] === $errorSymbol)
+                            ) || ($action = $actionTable[$idx]) === $defaultAction) { // Not totally sure about this
                                 if ($stackPos <= 0) {
                                     // Could not recover from error
                                     return null;
@@ -401,16 +445,14 @@ abstract class ParserAbstract implements Parser {
                     }
                 }
 
-                if ($state < $this->numNonLeafStates) {
+                if ($state < $numNonLeafStates) {
                     break;
                 }
 
                 /* >= numNonLeafStates means shift-and-reduce */
-                $rule = $state - $this->numNonLeafStates;
+                $rule = $state - $numNonLeafStates;
             }
         }
-
-        throw new \RuntimeException('Reached end of parser loop');
     }
 
     protected function emitError(Error $error): void {
@@ -734,6 +776,33 @@ abstract class ParserAbstract implements Parser {
         return Double::KIND_DOUBLE;
     }
 
+    protected function getIntCastKind(string $cast): int {
+        $cast = strtolower($cast);
+        if (strpos($cast, 'integer') !== false) {
+            return Expr\Cast\Int_::KIND_INTEGER;
+        }
+
+        return Expr\Cast\Int_::KIND_INT;
+    }
+
+    protected function getBoolCastKind(string $cast): int {
+        $cast = strtolower($cast);
+        if (strpos($cast, 'boolean') !== false) {
+            return Expr\Cast\Bool_::KIND_BOOLEAN;
+        }
+
+        return Expr\Cast\Bool_::KIND_BOOL;
+    }
+
+    protected function getStringCastKind(string $cast): int {
+        $cast = strtolower($cast);
+        if (strpos($cast, 'binary') !== false) {
+            return Expr\Cast\String_::KIND_BINARY;
+        }
+
+        return Expr\Cast\String_::KIND_STRING;
+    }
+
     /** @param array<string, mixed> $attributes */
     protected function parseLNumber(string $str, array $attributes, bool $allowInvalidOctal = false): Int_ {
         try {
@@ -974,7 +1043,7 @@ abstract class ParserAbstract implements Parser {
     }
 
     protected function fixupArrayDestructuring(Array_ $node): Expr\List_ {
-        $this->createdArrays->detach($node);
+        $this->createdArrays->offsetUnset($node);
         return new Expr\List_(array_map(function (Node\ArrayItem $item) {
             if ($item->value instanceof Expr\Error) {
                 // We used Error as a placeholder for empty elements, which are legal for destructuring.
@@ -1040,6 +1109,13 @@ abstract class ParserAbstract implements Parser {
             $this->emitError(new Error(
                 'Variadic parameter cannot have a default value',
                 $node->default->getAttributes()
+            ));
+        }
+
+        if ($node->type instanceof Identifier && $node->type->name === 'void') {
+            $this->emitError(new Error(
+                'void cannot be used as a parameter type',
+                $node->type->getAttributes()
             ));
         }
     }
@@ -1137,32 +1213,12 @@ abstract class ParserAbstract implements Parser {
     }
 
     protected function checkClassConst(ClassConst $node, int $modifierPos): void {
-        if ($node->flags & Modifiers::STATIC) {
-            $this->emitError(new Error(
-                "Cannot use 'static' as constant modifier",
-                $this->getAttributesAt($modifierPos)));
-        }
-        if ($node->flags & Modifiers::ABSTRACT) {
-            $this->emitError(new Error(
-                "Cannot use 'abstract' as constant modifier",
-                $this->getAttributesAt($modifierPos)));
-        }
-        if ($node->flags & Modifiers::READONLY) {
-            $this->emitError(new Error(
-                "Cannot use 'readonly' as constant modifier",
-                $this->getAttributesAt($modifierPos)));
-        }
-    }
-
-    protected function checkProperty(Property $node, int $modifierPos): void {
-        if ($node->flags & Modifiers::ABSTRACT) {
-            $this->emitError(new Error('Properties cannot be declared abstract',
-                $this->getAttributesAt($modifierPos)));
-        }
-
-        if ($node->flags & Modifiers::FINAL) {
-            $this->emitError(new Error('Properties cannot be declared final',
-                $this->getAttributesAt($modifierPos)));
+        foreach ([Modifiers::STATIC, Modifiers::ABSTRACT, Modifiers::READONLY] as $modifier) {
+            if ($node->flags & $modifier) {
+                $this->emitError(new Error(
+                    "Cannot use '" . Modifiers::toString($modifier) . "' as constant modifier",
+                    $this->getAttributesAt($modifierPos)));
+            }
         }
     }
 
@@ -1178,6 +1234,103 @@ abstract class ParserAbstract implements Parser {
         }
     }
 
+    protected function checkPropertyHooksForMultiProperty(Property $property, int $hookPos): void {
+        if (count($property->props) > 1) {
+            $this->emitError(new Error(
+                'Cannot use hooks when declaring multiple properties', $this->getAttributesAt($hookPos)));
+        }
+    }
+
+    /** @param PropertyHook[] $hooks */
+    protected function checkEmptyPropertyHookList(array $hooks, int $hookPos): void {
+        if (empty($hooks)) {
+            $this->emitError(new Error(
+                'Property hook list cannot be empty', $this->getAttributesAt($hookPos)));
+        }
+    }
+
+    protected function checkPropertyHook(PropertyHook $hook, ?int $paramListPos): void {
+        $name = $hook->name->toLowerString();
+        if ($name !== 'get' && $name !== 'set') {
+            $this->emitError(new Error(
+                'Unknown hook "' . $hook->name . '", expected "get" or "set"',
+                $hook->name->getAttributes()));
+        }
+        if ($name === 'get' && $paramListPos !== null) {
+            $this->emitError(new Error(
+                'get hook must not have a parameter list', $this->getAttributesAt($paramListPos)));
+        }
+    }
+
+    protected function checkPropertyHookModifiers(int $a, int $b, int $modifierPos): void {
+        try {
+            Modifiers::verifyModifier($a, $b);
+        } catch (Error $error) {
+            $error->setAttributes($this->getAttributesAt($modifierPos));
+            $this->emitError($error);
+        }
+
+        if ($b != Modifiers::FINAL) {
+            $this->emitError(new Error(
+                'Cannot use the ' . Modifiers::toString($b) . ' modifier on a property hook',
+                $this->getAttributesAt($modifierPos)));
+        }
+    }
+
+    protected function checkConstantAttributes(Const_ $node): void {
+        if ($node->attrGroups !== [] && count($node->consts) > 1) {
+            $this->emitError(new Error(
+                'Cannot use attributes on multiple constants at once', $node->getAttributes()));
+        }
+    }
+
+    protected function checkPipeOperatorParentheses(Expr $node): void {
+        if ($node instanceof Expr\ArrowFunction && !$this->parenthesizedArrowFunctions->offsetExists($node)) {
+            $this->emitError(new Error(
+                'Arrow functions on the right hand side of |> must be parenthesized', $node->getAttributes()));
+        }
+    }
+
+    /**
+     * @param Property|Param $node
+     */
+    protected function addPropertyNameToHooks(Node $node): void {
+        if ($node instanceof Property) {
+            $name = $node->props[0]->name->toString();
+        } else {
+            $name = $node->var->name;
+        }
+        foreach ($node->hooks as $hook) {
+            $hook->setAttribute('propertyName', $name);
+        }
+    }
+
+    /** @param array<Node\Arg|Node\VariadicPlaceholder|Node\ArgPlaceholder> $args */
+    private function isSimpleExit(array $args): bool {
+        if (\count($args) === 0) {
+            return true;
+        }
+        if (\count($args) === 1) {
+            $arg = $args[0];
+            return $arg instanceof Arg && $arg->name === null &&
+                   $arg->byRef === false && $arg->unpack === false;
+        }
+        return false;
+    }
+
+    /**
+     * @param array<Node\Arg|Node\VariadicPlaceholder|Node\ArgPlaceholder> $args
+     * @param array<string, mixed> $attrs
+     */
+    protected function createExitExpr(string $name, int $namePos, array $args, array $attrs): Expr {
+        if ($this->isSimpleExit($args)) {
+            // Create Exit node for backwards compatibility.
+            $attrs['kind'] = strtolower($name) === 'exit' ? Expr\Exit_::KIND_EXIT : Expr\Exit_::KIND_DIE;
+            return new Expr\Exit_(\count($args) === 1 ? $args[0]->value : null, $attrs);
+        }
+        return new Expr\FuncCall(new Name($name, $this->getAttributesAt($namePos)), $args, $attrs);
+    }
+
     /**
      * Creates the token map.
      *
@@ -1190,42 +1343,23 @@ abstract class ParserAbstract implements Parser {
     protected function createTokenMap(): array {
         $tokenMap = [];
 
-        for ($i = 0; $i < 1000; ++$i) {
-            if ($i < 256) {
-                // Single-char tokens use an identity mapping.
-                $tokenMap[$i] = $i;
-            } elseif (\T_DOUBLE_COLON === $i) {
-                // T_DOUBLE_COLON is equivalent to T_PAAMAYIM_NEKUDOTAYIM
-                $tokenMap[$i] = static::T_PAAMAYIM_NEKUDOTAYIM;
-            } elseif (\T_OPEN_TAG_WITH_ECHO === $i) {
-                // T_OPEN_TAG_WITH_ECHO with dropped T_OPEN_TAG results in T_ECHO
-                $tokenMap[$i] = static::T_ECHO;
-            } elseif (\T_CLOSE_TAG === $i) {
-                // T_CLOSE_TAG is equivalent to ';'
-                $tokenMap[$i] = ord(';');
-            } elseif ('UNKNOWN' !== $name = token_name($i)) {
-                if (defined($name = static::class . '::' . $name)) {
-                    // Other tokens can be mapped directly
-                    $tokenMap[$i] = constant($name);
-                }
+        // Single-char tokens use an identity mapping.
+        for ($i = 0; $i < 256; ++$i) {
+            $tokenMap[$i] = $i;
+        }
+
+        foreach ($this->symbolToName as $name) {
+            if ($name[0] === 'T') {
+                $tokenMap[\constant($name)] = constant(static::class . '::' . $name);
             }
         }
 
-        // Assign tokens for which we define compatibility constants, as token_name() does not know them.
-        $tokenMap[\T_FN] = static::T_FN;
-        $tokenMap[\T_COALESCE_EQUAL] = static::T_COALESCE_EQUAL;
-        $tokenMap[\T_NAME_QUALIFIED] = static::T_NAME_QUALIFIED;
-        $tokenMap[\T_NAME_FULLY_QUALIFIED] = static::T_NAME_FULLY_QUALIFIED;
-        $tokenMap[\T_NAME_RELATIVE] = static::T_NAME_RELATIVE;
-        $tokenMap[\T_MATCH] = static::T_MATCH;
-        $tokenMap[\T_NULLSAFE_OBJECT_OPERATOR] = static::T_NULLSAFE_OBJECT_OPERATOR;
-        $tokenMap[\T_ATTRIBUTE] = static::T_ATTRIBUTE;
-        $tokenMap[\T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG] = static::T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG;
-        $tokenMap[\T_AMPERSAND_FOLLOWED_BY_VAR_OR_VARARG] = static::T_AMPERSAND_FOLLOWED_BY_VAR_OR_VARARG;
-        $tokenMap[\T_ENUM] = static::T_ENUM;
-        $tokenMap[\T_READONLY] = static::T_READONLY;
+        // T_OPEN_TAG_WITH_ECHO with dropped T_OPEN_TAG results in T_ECHO
+        $tokenMap[\T_OPEN_TAG_WITH_ECHO] = static::T_ECHO;
+        // T_CLOSE_TAG is equivalent to ';'
+        $tokenMap[\T_CLOSE_TAG] = ord(';');
 
-        // We have create a map from PHP token IDs to external symbol IDs.
+        // We have created a map from PHP token IDs to external symbol IDs.
         // Now map them to the internal symbol ID.
         $fullTokenMap = [];
         foreach ($tokenMap as $phpToken => $extSymbol) {

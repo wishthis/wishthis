@@ -12,9 +12,11 @@ namespace Slim\Tests\Psr7;
 
 use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
-use Prophecy\PhpUnit\ProphecyTrait;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Depends;
 use Psr\Http\Message\StreamInterface;
 use Psr\Http\Message\UploadedFileInterface;
+use ReflectionMethod;
 use ReflectionProperty;
 use RuntimeException;
 use Slim\Psr7\Environment;
@@ -29,6 +31,7 @@ use function file_exists;
 use function file_get_contents;
 use function fopen;
 use function fwrite;
+use function hrtime;
 use function microtime;
 use function ob_get_clean;
 use function ob_start;
@@ -44,8 +47,6 @@ use const UPLOAD_ERR_OK;
 
 class UploadedFileTest extends TestCase
 {
-    use ProphecyTrait;
-
     private static string $filename = './phpUxcOty';
 
     private static array $tmpFiles = ['./phpUxcOty'];
@@ -79,6 +80,15 @@ class UploadedFileTest extends TestCase
         }
     }
 
+    protected function setAccessible(ReflectionProperty|ReflectionMethod $property, bool $accessible = true): void
+    {
+        // only if PHP version < 8.1
+        if (PHP_VERSION_ID > 80100) {
+            return;
+        }
+        $property->setAccessible($accessible);
+    }
+
     protected function generateNewTmpFile(): UploadedFile
     {
         $filename = './php' . microtime();
@@ -98,6 +108,7 @@ class UploadedFileTest extends TestCase
      *
      * @dataProvider providerCreateFromGlobals
      */
+    #[DataProvider('providerCreateFromGlobals')]
     public function testCreateFromGlobalsFromFilesSuperglobal(array $input, array $expected)
     {
         $_FILES = $input;
@@ -111,13 +122,55 @@ class UploadedFileTest extends TestCase
      *
      * @dataProvider providerCreateFromGlobals
      */
-    public function testCreateFromGlobalsFromUserData(array $input)
+    #[DataProvider('providerCreateFromGlobals')]
+    public function testCreateFromGlobalsFromUserData(array $input, array $unused)
     {
         //If slim.files provided - it will return what was provided
         $userData['slim.files'] = $input;
 
         $uploadedFile = UploadedFile::createFromGlobals(Environment::mock($userData));
         $this->assertEquals($input, $uploadedFile);
+    }
+
+    public function testCreateFromGlobalsParsesDeeplyNestedFilesWithoutExponentialSlowdown()
+    {
+        $depth = 22;
+        $_FILES = [
+            'files' => [
+                'tmp_name' => self::buildNestedUploadAttribute($depth, 'phpUxcOty'),
+                'name' => self::buildNestedUploadAttribute($depth, 'file.txt'),
+                'type' => self::buildNestedUploadAttribute($depth, 'text/plain'),
+                'error' => self::buildNestedUploadAttribute($depth, UPLOAD_ERR_OK),
+                'size' => self::buildNestedUploadAttribute($depth, 8),
+            ],
+        ];
+
+        $start = hrtime(true);
+        $uploadedFiles = UploadedFile::createFromGlobals(Environment::mock());
+        $elapsedSeconds = (hrtime(true) - $start) / 1e9;
+
+        $this->assertLessThan(1, $elapsedSeconds);
+
+        $expectedFile = new UploadedFile('phpUxcOty', 'file.txt', 'text/plain', 8, UPLOAD_ERR_OK, true);
+        $node = $uploadedFiles['files'];
+        for ($level = 1; $level < $depth; $level++) {
+            $this->assertEquals($expectedFile, $node[1]);
+            $node = $node[0];
+        }
+        $this->assertEquals([$expectedFile, $expectedFile], $node);
+    }
+
+    /**
+     * Builds one attribute of a $_FILES entry in which each level holds a deeper branch at key 0 and a file at key 1.
+     */
+    private static function buildNestedUploadAttribute(int $depth, string|int $leaf): array
+    {
+        $value = [$leaf, $leaf];
+        for ($level = 1; $level < $depth; $level++) {
+            $value = [$value, $leaf];
+        }
+
+        return $value;
     }
 
     public function testCreateFromGlobalsWithoutFile()
@@ -191,6 +244,7 @@ class UploadedFileTest extends TestCase
      *
      * @return UploadedFile
      */
+    #[Depends('testConstructor')]
     public function testGetStream(UploadedFile $uploadedFile): UploadedFile
     {
         $stream = $uploadedFile->getStream();
@@ -206,6 +260,7 @@ class UploadedFileTest extends TestCase
      * @param UploadedFile $uploadedFile
      *
      */
+    #[Depends('testConstructor')]
     public function testMoveToNotWritable(UploadedFile $uploadedFile)
     {
         $this->expectException(InvalidArgumentException::class);
@@ -222,6 +277,7 @@ class UploadedFileTest extends TestCase
      *
      * @return UploadedFile
      */
+    #[Depends('testConstructor')]
     public function testMoveTo(UploadedFile $uploadedFile): UploadedFile
     {
         $tempName = uniqid('file-');
@@ -255,6 +311,7 @@ class UploadedFileTest extends TestCase
      * @param UploadedFile $uploadedFile
      *
      */
+    #[Depends('testConstructorSapi')]
     public function testMoveToSapiNonUploadedFile(UploadedFile $uploadedFile)
     {
         $this->expectException(RuntimeException::class);
@@ -270,6 +327,7 @@ class UploadedFileTest extends TestCase
      * @param UploadedFile $uploadedFile
      *
      */
+    #[Depends('testConstructorSapi')]
     public function testMoveToSapiMoveUploadedFileFails(UploadedFile $uploadedFile)
     {
         $this->expectException(RuntimeException::class);
@@ -288,6 +346,7 @@ class UploadedFileTest extends TestCase
      * @param UploadedFile $uploadedFile
      *
      */
+    #[Depends('testMoveTo')]
     public function testMoveToCannotBeDoneTwice(UploadedFile $uploadedFile)
     {
         $this->expectException(RuntimeException::class);
@@ -309,6 +368,7 @@ class UploadedFileTest extends TestCase
      * @param UploadedFile $uploadedFile
      *
      */
+    #[Depends('testConstructor')]
     public function testMoveToAgain(UploadedFile $uploadedFile)
     {
         $this->expectException(RuntimeException::class);
@@ -326,6 +386,7 @@ class UploadedFileTest extends TestCase
      * @param UploadedFile $uploadedFile
      *
      */
+    #[Depends('testConstructor')]
     public function testMovedStream(UploadedFile $uploadedFile)
     {
         $this->expectException(RuntimeException::class);
@@ -338,7 +399,7 @@ class UploadedFileTest extends TestCase
         $uploadedFile = $this->generateNewTmpFile();
 
         $fileProperty = new ReflectionProperty($uploadedFile, 'file');
-        $fileProperty->setAccessible(true);
+        $this->setAccessible($fileProperty);
         $fileName = $fileProperty->getValue($uploadedFile);
 
         $contents = file_get_contents($fileName);
@@ -416,21 +477,18 @@ class UploadedFileTest extends TestCase
     {
         $this->expectException(InvalidArgumentException::class);
 
-        $streamProphecy = $this->prophesize(StreamInterface::class);
-
-        /** @noinspection PhpUndefinedMethodInspection */
-        $streamProphecy
-            ->getMetadata('uri')
-            ->willReturn(null)
-            ->shouldBeCalled();
-        $stream = $streamProphecy->reveal();
+        $stream = $this->createMock(StreamInterface::class);
+        $stream->expects($this->once())
+            ->method('getMetadata')
+            ->with('uri')
+            ->willReturn(null);
 
         // Test with a StreamInterface that returns `null`
         // when `$stream->getMetadata('uri')` is called (which is an invalid case).
         new UploadedFile($stream);
     }
 
-    public function providerCreateFromGlobals(): array
+    public static function providerCreateFromGlobals(): array
     {
         return [
             // no nest: <input name="avatar" type="file">

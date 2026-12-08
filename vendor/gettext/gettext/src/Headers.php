@@ -12,6 +12,8 @@ use ReturnTypeWillChange;
 
 /**
  * Class to manage the headers of translations.
+ *
+ * @phpstan-consistent-constructor
  */
 class Headers implements JsonSerializable, Countable, IteratorAggregate
 {
@@ -71,7 +73,7 @@ class Headers implements JsonSerializable, Countable, IteratorAggregate
     }
 
     #[ReturnTypeWillChange]
-    public function getIterator()
+    public function getIterator(): \Traversable
     {
         return new ArrayIterator($this->toArray());
     }

@@ -11,6 +11,7 @@ declare(strict_types=1);
 namespace Slim\Tests\Psr7\Factory;
 
 use Interop\Http\Factory\UriFactoryTestCase;
+use InvalidArgumentException;
 use Slim\Psr7\Environment;
 use Slim\Psr7\Factory\UriFactory;
 
@@ -135,6 +136,26 @@ class UriFactoryTest extends UriFactoryTestCase
         $uri = $this->createUriFactory()->createFromGlobals($globals);
 
         $this->assertEquals('example.com', $uri->getHost());
+    }
+
+    public function testCreateFromGlobalsRejectsHostHeaderWithUserinfo()
+    {
+        $globals = Environment::mock([
+            'HTTP_HOST' => 'good.com@evil.com',
+        ]);
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid host');
+
+        $this->createUriFactory()->createFromGlobals($globals);
+    }
+
+    public function testCreateUriRejectsMalformedIpv6Host()
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid host');
+
+        $this->createUriFactory()->createUri('http://[::1/');
     }
 
     public function testCreateFromGlobalWithIPv6HostNoPort()

@@ -3,37 +3,40 @@ declare(strict_types = 1);
 
 namespace Embed;
 
+use Embed\JsonLd\Expander;
 use Exception;
-use ML\JsonLD\JsonLD;
-use ML\JsonLD\Document as LdDocument;
-use ML\JsonLD\DocumentInterface;
-use ML\JsonLD\GraphInterface;
-use ML\JsonLD\Node;
 use Throwable;
 
 class LinkedData
 {
     use ApiTrait;
 
-    private ?DocumentInterface $document;
+    /** @var array<int, array<string, mixed>>|null */
+    private ?array $graph = null;
 
-    private array $allData;
+    private bool $graphLoaded = false;
 
+    /** @var array<string, mixed> */
+    private array $allData = [];
+
+    /**
+     * @return mixed
+     */
     public function get(string ...$keys)
     {
         $graph = $this->getGraph();
 
-        if (!$graph) {
+        if ($graph === null) {
             return null;
         }
 
         foreach ($keys as $key) {
             $subkeys = explode('.', $key);
 
-            foreach ($graph->getNodes() as $node) {
+            foreach ($graph as $node) {
                 $value = self::getValue($node, ...$subkeys);
 
-                if ($value) {
+                if ($value !== null && $value !== '' && $value !== false && $value !== []) {
                     return $value;
                 }
             }
@@ -42,29 +45,41 @@ class LinkedData
         return null;
     }
 
-    public function getAll()
+    /**
+     * @return array<string, mixed>
+     */
+    public function getAll(): array
     {
-        if (!isset($this->allData)) {
+        if ($this->allData === []) {
             $this->fetchData();
         }
 
         return $this->allData;
     }
 
-    private function getGraph(?string $name = null): ?GraphInterface
+    /**
+     * @return array<int, array<string, mixed>>|null
+     */
+    private function getGraph(): ?array
     {
-        if (!isset($this->document)) {
-            try {
-                $this->document = LdDocument::load(json_encode($this->all()));
-            } catch (Throwable $throwable) {
-                $this->document = LdDocument::load('{}');
-                return null;
-            }
+        if ($this->graphLoaded) {
+            return $this->graph;
         }
 
-        return $this->document->getGraph($name);
+        $this->graphLoaded = true;
+
+        try {
+            $this->graph = Expander::expand($this->all());
+        } catch (Throwable $throwable) {
+            $this->graph = null;
+        }
+
+        return $this->graph;
     }
 
+    /**
+     * @return array<string, mixed>
+     */
     protected function fetchData(): array
     {
         $this->allData = [];
@@ -72,16 +87,17 @@ class LinkedData
         $document = $this->extractor->getDocument();
         $nodes = $document->select('.//script', ['type' => 'application/ld+json'])->strAll();
 
-        if (empty($nodes)) {
+        if ($nodes === []) {
             return [];
         }
 
         try {
+            /** @var array<string, mixed> $data */
             $data = [];
             $request_uri = (string)$this->extractor->getUri();
             foreach ($nodes as $node) {
                 $ldjson = json_decode($node, true);
-                if (!empty($ldjson)) {
+                if (is_array($ldjson) && $ldjson !== []) {
 
                     // some pages with multiple ld+json blocks will put
                     // each block into an array (Flickr does this). Most
@@ -92,24 +108,30 @@ class LinkedData
                         $ldjson = [$ldjson];
                     }
 
-                    foreach ($ldjson as $node) {
-                        if (empty($data)) {
-                            $data = $node;
-                        } elseif (isset($node['mainEntityOfPage'])) {
+                    foreach ($ldjson as $ldNode) {
+                        if (!is_array($ldNode)) {
+                            continue;
+                        }
+                        if ($data === []) {
+                            /** @var array<string, mixed> $data */
+                            $data = $ldNode;
+                        } elseif (isset($ldNode['mainEntityOfPage'])) {
                             $url = '';
-                            if (is_string($node['mainEntityOfPage'])) {
-                                $url = $node['mainEntityOfPage'];
-                            } elseif (isset($node['mainEntityOfPage']['@id'])) {
-                                $url = $node['mainEntityOfPage']['@id'];
+                            if (is_string($ldNode['mainEntityOfPage'])) {
+                                $url = $ldNode['mainEntityOfPage'];
+                            } elseif (is_array($ldNode['mainEntityOfPage']) && isset($ldNode['mainEntityOfPage']['@id']) && is_string($ldNode['mainEntityOfPage']['@id'])) {
+                                $url = $ldNode['mainEntityOfPage']['@id'];
                             }
-                            if (!empty($url) && $url == $request_uri) {
-                                $data = $node;
+                            if ($url !== '' && $url === $request_uri) {
+                                /** @var array<string, mixed> $data */
+                                $data = $ldNode;
                             }
                         }
                     }
 
-
-                    $this->allData = array_merge($this->allData, $ldjson);
+                    /** @var array<string, mixed> $mergedData */
+                    $mergedData = array_merge($this->allData, $ldjson);
+                    $this->allData = $mergedData;
                 }
             }
 
@@ -119,31 +141,43 @@ class LinkedData
         }
     }
 
-    private static function getValue(Node $node, string ...$keys)
+    /**
+     * @param mixed $node
+     * @return mixed
+     */
+    private static function getValue($node, string ...$keys)
     {
         foreach ($keys as $key) {
-            if (is_array($node)) {
+            if (is_array($node) && array_is_list($node)) {
                 $node = array_shift($node);
             }
-            if (!$node instanceof Node) {
+            if (!is_array($node) || array_key_exists('@value', $node)) {
                 return null;
             }
 
-            $node = $node->getProperty("http://schema.org/{$key}");
-
-            if (!$node) {
+            $property = 'http://schema.org/'.$key;
+            if (!array_key_exists($property, $node)) {
                 return null;
+            }
+
+            $node = $node[$property];
+            if (is_array($node) && array_is_list($node) && count($node) === 1) {
+                $node = $node[0];
             }
         }
 
         return self::detectValue($node);
     }
 
+    /**
+     * @param mixed $value
+     * @return mixed
+     */
     private static function detectValue($value)
     {
-        if (is_array($value)) {
+        if (is_array($value) && array_is_list($value)) {
             return array_map(
-                fn ($val) => self::detectValue($val),
+                static fn ($val) => self::detectValue($val),
                 array_values($value)
             );
         }
@@ -152,10 +186,19 @@ class LinkedData
             return $value;
         }
 
-        if ($value instanceof Node) {
-            return $value->getId();
+        if (!is_array($value)) {
+            return null;
         }
 
-        return $value->getValue();
+        if (array_key_exists('@value', $value)) {
+            $inner = $value['@value'];
+            return is_scalar($inner) ? $inner : null;
+        }
+
+        if (isset($value['@id']) && is_string($value['@id'])) {
+            return $value['@id'];
+        }
+
+        return null;
     }
 }
