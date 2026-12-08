@@ -9,15 +9,6 @@
         "erusev/parsedown": "^1.7"
     },
     "require-dev": {
-        "dealerdirect/phpcodesniffer-composer-installer": "^1.0",
-        "wp-coding-standards/wpcs": "^3.0",
-        "phpunit/phpunit": "^10.5",
-        "marcocesarato/php-conventional-changelog": "^1.17"
-    },
-    "config": {
-        "allow-plugins": {
-            "dealerdirect/phpcodesniffer-composer-installer": true
-        }
-    },
-    "version": "1.1.2"
+        "phpunit/phpunit": "^10.5"
+    }
 }
