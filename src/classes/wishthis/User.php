@@ -346,21 +346,31 @@ class User
         return $userOwnsWishlist;
     }
 
-    /** Check the stored wish-to-list relation, rather than trusting submitted IDs. */
-    public function ownsWishInWishlist(int $wishId, int $wishlistId): bool
+    public function ownsWish(int $wishId): bool
     {
         if (!$this->isLoggedIn()) {
             return false;
         }
+
         global $database;
-        $result = $database->query(
-            'SELECT 1 FROM `wishes`
-             JOIN `wishlists` ON `wishlists`.`id` = `wishes`.`wishlist`
-             WHERE `wishes`.`id` = :wish_id AND `wishlists`.`id` = :wishlist_id
-               AND `wishlists`.`user` = :user_id',
-            ['wish_id' => $wishId, 'wishlist_id' => $wishlistId, 'user_id' => $this->id]
-        )->fetchColumn();
-        return $result !== false;
+
+        $sql = '   SELECT 1
+                     FROM `wishes`
+                LEFT JOIN `wishlists` ON `wishes`.`wishlist` = `wishlists`.`id`
+                    WHERE `wishes`.`id`      = :wish_id
+                      AND `wishlists`.`user` = :user_id';
+
+        $placeholders = [
+            'wish_id' => $wishId,
+            'user_id' => $this->id,
+        ];
+
+        $statement = $database->query($sql, $placeholders);
+
+        $result       = $statement->fetchColumn();
+        $userOwnsWish = 1 === $result;
+
+        return $userOwnsWish;
     }
 
     public function getSavedWishlists(): array
