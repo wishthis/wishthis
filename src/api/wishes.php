@@ -354,17 +354,38 @@ switch ($_SERVER['REQUEST_METHOD']) {
             );
 
             $response['success'] = true;
-        } elseif (isset($_PUT['wish_url_current'], $_PUT['wish_url_proposed'])) {
+        } elseif (isset($_PUT['wish_id'], $_PUT['wish_url_current'], $_PUT['wish_url_proposed'])) {
             /**
              * Update Wish URL
              */
+            $user = User::getCurrent();
+
+            $wishId = \filter_input(
+                \INPUT_POST,
+                'wish_id',
+                \FILTER_VALIDATE_INT,
+                ['options' => ['min_range' => 1]]
+            );
+
+            if (!$wishId) {
+                $wishId = 0;
+            }
+
+            $userOwnsWish = $user->ownsWish($wishId);
+
+            if (!$userOwnsWish) {
+                \http_response_code(403);
+
+                die(__('You may only modify wishes you own.'));
+            }
+
             $database->query(
                 'UPDATE `wishes`
                     SET `url` = :wish_url_proposed
-                  WHERE `url` = :wish_url_current',
+                  WHERE `id`  = :wish_id',
                 [
                     'wish_url_proposed' => Sanitiser::getURL($_PUT['wish_url_proposed']),
-                    'wish_url_current'  => Sanitiser::getURL($_PUT['wish_url_current']),
+                    'wish_id'           => $wishId,
                 ]
             );
 
