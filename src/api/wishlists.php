@@ -253,8 +253,6 @@ switch ($_SERVER['REQUEST_METHOD']) {
             \http_response_code(403);
 
             die(__('You may only modify wishlists you own.'));
-
-            return;
         }
 
         $database
