@@ -109,6 +109,27 @@ switch ($_SERVER['REQUEST_METHOD']) {
                 return;
             }
 
+            if (isset($_POST['wish_id'])) {
+                $wishId = \filter_input(
+                    \INPUT_POST,
+                    'wish_id',
+                    \FILTER_VALIDATE_INT,
+                    ['options' => ['min_range' => 1]]
+                );
+
+                if (!$wishId) {
+                    $wishId = 0;
+                }
+
+                $userOwnsWish = $user->ownsWish($wishId);
+
+                if (!$userOwnsWish) {
+                    \http_response_code(403);
+
+                    die(__('You may only modify wishes you own.'));
+                }
+            }
+
             $wish_title          = addslashes(filter_input(INPUT_POST, 'wish_title', FILTER_SANITIZE_SPECIAL_CHARS) ?? '');
             $wish_description    = addslashes(filter_input(INPUT_POST, 'wish_description', FILTER_SANITIZE_SPECIAL_CHARS) ?? '');
             $wish_image          = addslashes(filter_input(INPUT_POST, 'wish_image', FILTER_SANITIZE_URL) ?? '');

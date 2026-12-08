@@ -346,6 +346,33 @@ class User
         return $userOwnsWishlist;
     }
 
+    public function ownsWish(int $wishId): bool
+    {
+        if (!$this->isLoggedIn()) {
+            return false;
+        }
+
+        global $database;
+
+        $sql = '   SELECT 1
+                     FROM `wishes`
+                LEFT JOIN `wishlists` ON `wishes`.`wishlist` = `wishlists`.`id`
+                    WHERE `wishes`.`id`      = :wish_id
+                      AND `wishlists`.`user` = :user_id';
+
+        $placeholders = [
+            'wish_id' => $wishId,
+            'user_id' => $this->id,
+        ];
+
+        $statement = $database->query($sql, $placeholders);
+
+        $result       = $statement->fetchColumn();
+        $userOwnsWish = 1 === $result;
+
+        return $userOwnsWish;
+    }
+
     public function getSavedWishlists(): array
     {
         global $database;
