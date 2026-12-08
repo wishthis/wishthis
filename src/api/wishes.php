@@ -104,9 +104,7 @@ switch ($_SERVER['REQUEST_METHOD']) {
             if (!$user->ownsWishlist($wishlistId)) {
                 \http_response_code(403);
 
-                die(__('You may only modify wishes you own.'));
-
-                return;
+                die(__('You may only modify wishlists you own.'));
             }
 
             if (isset($_POST['wish_id'])) {
