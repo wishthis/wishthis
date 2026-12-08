@@ -19,12 +19,5 @@
             "dealerdirect/phpcodesniffer-composer-installer": true
         }
     },
-    "scripts": {
-        "changelog": "conventional-changelog",
-        "release": "conventional-changelog --commit",
-        "release:patch": "conventional-changelog --patch --commit",
-        "release:minor": "conventional-changelog --minor --commit",
-        "release:major": "conventional-changelog --major --commit"
-    },
     "version": "1.1.2"
 }
